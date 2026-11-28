@@ -1832,6 +1832,15 @@ genFunction (iCode * ic)
         emitpush ("dpl");
       if (!inExcludeList ("dph"))
         emitpush ("dph");
+      /* DPX is the flat address register: DPL, DPH and DPXL.  Interrupted code
+         can be in the middle of loading it for MOVX, MOVC or a jump-table
+         read.  DR28 is the architectural indirect branch target register
+         (ECALL @DR28, EJMP @DR28); an interrupt can likewise split a load from
+         its use.  Both must be preserved like DPL/DPH above. */
+      if (!inExcludeList ("dpxl"))
+        emitpush ("dpxl");
+      if (!inExcludeList ("dr28"))
+        emitpush ("dr28");
 
       /* R8-R15 are fixed registers, not members of a PSW-selected bank. */
       saveFixedByteRegisters (sym, IFFUNC_HASFCALL (ftype));
@@ -2415,6 +2424,11 @@ genEndFunction (iCode * ic)
         }
 
       restoreFixedByteRegisters (sym, IFFUNC_HASFCALL (ftype));
+
+      if (!inExcludeList ("dr28"))
+        emitpop ("dr28");
+      if (!inExcludeList ("dpxl"))
+        emitpop ("dpxl");
 
       if (!inExcludeList ("dph"))
         emitpop ("dph");

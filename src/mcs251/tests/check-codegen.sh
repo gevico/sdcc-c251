@@ -243,6 +243,75 @@ if grep -Eq '^[[:space:]]*ljmp[[:space:]]+_timer0_interrupt$' \
     exit 1
 fi
 
+# An ISR must preserve DPXL (DPL/DPH/DPXL form the 24-bit flat data pointer)
+# and DR28 (the architectural indirect branch target register).  Interrupted
+# code keeps both live across short instruction sequences (MOVX/MOVC after
+# loading DPX, MOVC switch jump tables, ECALL/EJMP @DR28), so an ISR that uses
+# flat addressing or calls a function that does has to save and restore them
+# around its body.
+cat > "$test_dir/isr-preserve.c" <<'EOF'
+volatile unsigned char __xdata xdata_slot;
+volatile unsigned char near_slot;
+
+void
+isr_helper (void)
+{
+  xdata_slot++;
+}
+
+void
+isr_xdata (void) __interrupt (1)
+{
+  xdata_slot++;
+}
+
+void
+isr_call (void) __interrupt (2)
+{
+  isr_helper ();
+  near_slot++;
+}
+
+void
+main (void)
+{
+  for (;;)
+    {
+    }
+}
+EOF
+"$sdcc" -mmcs251 -S -o "$test_dir/isr-preserve.asm" \
+    "$test_dir/isr-preserve.c"
+for isr in isr_xdata isr_call; do
+    sed -n "/^_${isr}:/,/^[[:space:]]*\.area[[:space:]]/p" \
+        "$test_dir/isr-preserve.asm" > "$test_dir/${isr}.asm"
+    for register in dpxl dr28; do
+        if ! grep -Eq "^[[:space:]]*push[[:space:]]+${register}[[:space:]]*$" \
+            "$test_dir/${isr}.asm"; then
+            echo "MCS251 ISR ${isr} does not preserve ${register}" >&2
+            exit 1
+        fi
+        if ! grep -Eq "^[[:space:]]*pop[[:space:]]+${register}[[:space:]]*$" \
+            "$test_dir/${isr}.asm"; then
+            echo "MCS251 ISR ${isr} does not restore ${register}" >&2
+            exit 1
+        fi
+    done
+    awk '
+        /^[[:space:]]*push[[:space:]]+dpxl[[:space:]]*$/ { push_dpxl = NR }
+        /^[[:space:]]*push[[:space:]]+dr28[[:space:]]*$/ { push_dr28 = NR }
+        /^[[:space:]]*pop[[:space:]]+dr28[[:space:]]*$/ { pop_dr28 = NR }
+        /^[[:space:]]*pop[[:space:]]+dpxl[[:space:]]*$/ { pop_dpxl = NR }
+        END {
+            exit !(push_dpxl && push_dr28 && pop_dr28 && pop_dpxl &&
+                   push_dpxl < push_dr28 && pop_dr28 < pop_dpxl)
+        }
+    ' "$test_dir/${isr}.asm" || {
+        echo "MCS251 ISR ${isr} saves DPXL/DR28 out of order" >&2
+        exit 1
+    }
+done
+
 # Anonymous-union members overlap in the front end's promoted field list.
 # The MCS251-specific initializer path must consume one initializer for that
 # storage and leave the following values for the tail structure.
